@@ -37,4 +37,4 @@ steps:
                 command:
                   - |
                     set -eu
-                    npm ci \&\& npm test
+                    npm ci && npm test
