@@ -1,0 +1,40 @@
+# Runs on the homelab Buildkite runner (queue k3s). Docs: jmpa-io/homelab docs/buildkite-pipelines.md.
+# Checks only: deploys stay in .github/workflows/cicd.yml. Only one CI system runs a repo at a time (bin/ci-active in jmpa-io/homelab).
+# NOTE: Buildkite substitutes $name when this file is uploaded, so shell variables are written $$name.
+steps:
+  - label: ":lint-roller: lint"
+    agents:
+      queue: k3s
+    env:
+      BUILDKITE_GIT_SUBMODULES: "false"
+      CI: "true"
+    plugins:
+      - kubernetes:
+          podSpec:
+            containers:
+              - image: ghcr.io/jmpa-io/docker-go@sha256:172e0e02b1e296a9efa25d8790c5d29a53c2921fd5779cc258ac1e6268af1eda
+                resources:
+                  requests: { cpu: 200m, memory: 512Mi }
+                  limits: { cpu: "1", memory: 2Gi }
+                command:
+                  - |
+                    set -eu
+                    make lint
+
+  - label: ":vitest: unit tests"
+    agents:
+      queue: k3s
+    env:
+      BUILDKITE_GIT_SUBMODULES: "false"
+    plugins:
+      - kubernetes:
+          podSpec:
+            containers:
+              - image: node:24
+                resources:
+                  requests: { cpu: 200m, memory: 512Mi }
+                  limits: { cpu: "2", memory: 3Gi }
+                command:
+                  - |
+                    set -eu
+                    npm ci \&\& npm test
