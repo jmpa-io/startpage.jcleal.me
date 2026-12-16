@@ -3,6 +3,7 @@ name: CI/CD
 on:
   push:
     paths:
+      - '.ci'
       - '.github/workflows/cicd.yml'
       - 'cf/**'
       - 'src/**'
@@ -19,7 +20,29 @@ permissions:
   actions: read
 
 jobs:
+  # Which CI system runs this repo is chosen by the .ci file in the repo root: `buildkite` or `github`.
+  # This job runs on the homelab runners (GitHub-hosted jobs are billing-blocked) and every other job skips unless it says github.
+  # Docs: jmpa-io/homelab docs/buildkite-pipelines.md (Choosing the CI system).
+  ci-gate:
+    runs-on: homelab-runners
+    outputs:
+      run: ${{ steps.read.outputs.run }}
+    steps:
+      - name: Checkout .ci.
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: .ci
+          sparse-checkout-cone-mode: false
+      - name: Read .ci.
+        id: read
+        run: |
+          ci=$(tr -d ' \r\n' < .ci 2>/dev/null || echo buildkite)
+          echo "This repo's CI is: ${ci:-buildkite}"
+          if [ "${ci:-buildkite}" = github ]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+
   lint:
+    needs: [ci-gate]
+    if: ${{ needs.ci-gate.outputs.run == 'true' }}
     uses: jmpa-io/pipelines/.github/workflows/10-lint.yml@0877ff2d3aa9a4add377ad679135ab5a5c3e2b8a # v1.1.0
     secrets:
       AWS_REGION: ${{ secrets.AWS_REGION }}
@@ -28,7 +51,8 @@ jobs:
       ADMIN_GITHUB_TOKEN: ${{ secrets.ADMIN_GITHUB_TOKEN }}
 
   build-website:
-    needs: [lint]
+    needs: [ci-gate, lint]
+    if: ${{ needs.ci-gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout.
@@ -43,7 +67,8 @@ jobs:
           retention-days: 7
 
   test:
-    needs: [lint]
+    needs: [ci-gate, lint]
+    if: ${{ needs.ci-gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout.
@@ -68,8 +93,8 @@ jobs:
   # Only deploy from main. Without this guard every branch push (every Dependabot branch) updated the dev stack at once and the
   # runs collided: 'Stack is in UPDATE_IN_PROGRESS state and can not be updated'.
   deploy:
-    if: github.ref == 'refs/heads/main'
-    needs: [build-website, test]
+    if: ${{ needs.ci-gate.outputs.run == 'true' && (github.ref == 'refs/heads/main') }}
+    needs: [ci-gate, build-website, test]
     uses: jmpa-io/pipelines/.github/workflows/40-deploy-to-aws.yml@0877ff2d3aa9a4add377ad679135ab5a5c3e2b8a # v1.1.0
     with:
       templates: website
@@ -80,7 +105,8 @@ jobs:
       AWS_RUNNER_ROLE_NAME: ${{ secrets.AWS_RUNNER_ROLE_NAME }}
 
   upload-website:
-    needs: [deploy]
+    needs: [ci-gate, deploy]
+    if: ${{ needs.ci-gate.outputs.run == 'true' }}
     uses: jmpa-io/pipelines/.github/workflows/50-upload-artifacts-to-s3.yml@0877ff2d3aa9a4add377ad679135ab5a5c3e2b8a # v1.1.0
     with:
       artifact: startpage.jcleal.me
@@ -93,7 +119,8 @@ jobs:
   # Prove the dev copy serves a directory URL (the home page and a subpage) before anything else
   # builds on it. CloudFront can lag a few seconds behind the stack update, so retry.
   smoke-test:
-    needs: [upload-website]
+    needs: [ci-gate, upload-website]
+    if: ${{ needs.ci-gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Configure AWS.
@@ -117,8 +144,8 @@ jobs:
   # Approval gate: the `prod` environment (repo Settings > Environments) requires a reviewer, so the run waits here until the
   # publish is approved on GitHub. Nothing reaches prod without it.
   approve-prod:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [smoke-test]
+    if: ${{ needs.ci-gate.outputs.run == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    needs: [ci-gate, smoke-test]
     runs-on: ubuntu-latest
     environment: prod
     steps:
@@ -127,8 +154,8 @@ jobs:
 
   # Prod infrastructure: the same template as dev, applied to the prod account once the approval above is given.
   deploy-prod:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [approve-prod]
+    if: ${{ needs.ci-gate.outputs.run == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    needs: [ci-gate, approve-prod]
     uses: jmpa-io/pipelines/.github/workflows/40-deploy-to-aws.yml@0877ff2d3aa9a4add377ad679135ab5a5c3e2b8a # v1.1.0
     with:
       templates: website
@@ -139,8 +166,8 @@ jobs:
       AWS_RUNNER_ROLE_NAME: ${{ secrets.AWS_RUNNER_ROLE_NAME }}
 
   publish-prod:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [deploy-prod]
+    if: ${{ needs.ci-gate.outputs.run == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    needs: [ci-gate, deploy-prod]
     uses: jmpa-io/pipelines/.github/workflows/50-upload-artifacts-to-s3.yml@0877ff2d3aa9a4add377ad679135ab5a5c3e2b8a # v1.1.0
     with:
       artifact: startpage.jcleal.me
@@ -151,7 +178,8 @@ jobs:
       AWS_RUNNER_ROLE_NAME: ${{ secrets.AWS_RUNNER_ROLE_NAME }}
 
   smoke-test-prod:
-    needs: [publish-prod]
+    needs: [ci-gate, publish-prod]
+    if: ${{ needs.ci-gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Fetch the live site.
@@ -162,8 +190,8 @@ jobs:
           done
 
   post-to-slack:
-    needs: [lint, build-website, test, deploy, upload-website, smoke-test, approve-prod, deploy-prod, publish-prod, smoke-test-prod]
-    if: always()
+    needs: [ci-gate, lint, build-website, test, deploy, upload-website, smoke-test, approve-prod, deploy-prod, publish-prod, smoke-test-prod]
+    if: ${{ needs.ci-gate.outputs.run == 'true' && (always()) }}
     uses: jmpa-io/pipelines/.github/workflows/99-post-to-slack.yml@0877ff2d3aa9a4add377ad679135ab5a5c3e2b8a # v1.1.0
     with:
       needs: ${{ toJSON(needs) }}
