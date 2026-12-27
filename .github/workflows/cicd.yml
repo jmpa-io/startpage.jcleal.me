@@ -43,7 +43,7 @@ jobs:
   lint:
     needs: [ci-gate]
     if: ${{ needs.ci-gate.outputs.run == 'true' }}
-    uses: jmpa-io/pipelines/.github/workflows/10-lint.yml@0877ff2d3aa9a4add377ad679135ab5a5c3e2b8a # v1.1.0
+    uses: jmpa-io/pipelines/.github/workflows/10-lint.yml@a4ac3dcdff69ac080fe8eea835f92a2b1fabac1c # v1.1.0
     secrets:
       AWS_REGION: ${{ secrets.AWS_REGION }}
       AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
@@ -95,7 +95,7 @@ jobs:
   deploy:
     if: ${{ needs.ci-gate.outputs.run == 'true' && (github.ref == 'refs/heads/main') }}
     needs: [ci-gate, build-website, test]
-    uses: jmpa-io/pipelines/.github/workflows/40-deploy-to-aws.yml@0877ff2d3aa9a4add377ad679135ab5a5c3e2b8a # v1.1.0
+    uses: jmpa-io/pipelines/.github/workflows/40-deploy-to-aws.yml@a4ac3dcdff69ac080fe8eea835f92a2b1fabac1c # v1.1.0
     with:
       templates: website
       account_id: '213851291874' # the dev AWS account.
@@ -107,7 +107,7 @@ jobs:
   upload-website:
     needs: [ci-gate, deploy]
     if: ${{ needs.ci-gate.outputs.run == 'true' }}
-    uses: jmpa-io/pipelines/.github/workflows/50-upload-artifacts-to-s3.yml@0877ff2d3aa9a4add377ad679135ab5a5c3e2b8a # v1.1.0
+    uses: jmpa-io/pipelines/.github/workflows/50-upload-artifacts-to-s3.yml@a4ac3dcdff69ac080fe8eea835f92a2b1fabac1c # v1.1.0
     with:
       artifact: startpage.jcleal.me
       account_id: '213851291874' # the dev AWS account.
@@ -156,7 +156,7 @@ jobs:
   deploy-prod:
     if: ${{ needs.ci-gate.outputs.run == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     needs: [ci-gate, approve-prod]
-    uses: jmpa-io/pipelines/.github/workflows/40-deploy-to-aws.yml@0877ff2d3aa9a4add377ad679135ab5a5c3e2b8a # v1.1.0
+    uses: jmpa-io/pipelines/.github/workflows/40-deploy-to-aws.yml@a4ac3dcdff69ac080fe8eea835f92a2b1fabac1c # v1.1.0
     with:
       templates: website
       environment: prod
@@ -168,7 +168,7 @@ jobs:
   publish-prod:
     if: ${{ needs.ci-gate.outputs.run == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     needs: [ci-gate, deploy-prod]
-    uses: jmpa-io/pipelines/.github/workflows/50-upload-artifacts-to-s3.yml@0877ff2d3aa9a4add377ad679135ab5a5c3e2b8a # v1.1.0
+    uses: jmpa-io/pipelines/.github/workflows/50-upload-artifacts-to-s3.yml@a4ac3dcdff69ac080fe8eea835f92a2b1fabac1c # v1.1.0
     with:
       artifact: startpage.jcleal.me
       environment: prod
@@ -192,7 +192,7 @@ jobs:
   post-to-slack:
     needs: [ci-gate, lint, build-website, test, deploy, upload-website, smoke-test, approve-prod, deploy-prod, publish-prod, smoke-test-prod]
     if: ${{ needs.ci-gate.outputs.run == 'true' && (always()) }}
-    uses: jmpa-io/pipelines/.github/workflows/99-post-to-slack.yml@0877ff2d3aa9a4add377ad679135ab5a5c3e2b8a # v1.1.0
+    uses: jmpa-io/pipelines/.github/workflows/99-post-to-slack.yml@a4ac3dcdff69ac080fe8eea835f92a2b1fabac1c # v1.1.0
     with:
       needs: ${{ toJSON(needs) }}
     secrets:
