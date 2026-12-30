@@ -1,12 +1,14 @@
+# Generated from github.com/jmpa-io/makefile-builder, version 5d20337c08
 
 #
 # This Makefile is designed to be generic across ALL repositories.
 #
-# The original source code for this Makefile can be found here:
-# https://github.com/jmpa-io/root-template/blob/main/Makefile.common.mk
+# This file is generated. Its source is the 'makefiles' directory here:
+# https://github.com/jmpa-io/makefile-builder
 #
 # PLEASE NOTE:
-# Any changes to this Makefile should be made there instead.
+# Any changes to this Makefile should be made there instead, or they will be
+# overwritten by the next sync.
 
 # ---
 
@@ -155,8 +157,12 @@ CLOUDFORMATION_ROOT_DIRECTORY ?= ./cf
 
 # ---
 
+# The root of this repository. Worktree-safe (a worktree has a '.git' file, not a
+# directory); outside git, walks up looking for '.git' and falls back to '/'.
+GIT_ROOT := $(shell git rev-parse --show-toplevel 2>/dev/null || { d=$$PWD; while [ ! -e "$$d/.git" ] && [ -n "$$d" ]; do d=$${d%/*}; done; echo "$${d:-/}"; })
+
 # The paths to any given Git submodules found in this repository.
-GIT_SUBMODULES := $(shell git config --file $(shell while [ ! -e .git ] && [ "$$PWD" != / ]; do cd ..; done; pwd)/.gitmodules --get-regexp path | awk '{ print $$2 }')
+GIT_SUBMODULES := $(shell git config --file $(GIT_ROOT)/.gitmodules --get-regexp path | awk '{ print $$2 }')
 
 # A filter for ignoring Git submodules when using 'find' commands in this Makefile.
 FILTER_IGNORE_SUBMODULES = $(foreach module,$(GIT_SUBMODULES),-not \( -path "./$(module)" -o -path "./$(module)/*" \))
@@ -474,6 +480,13 @@ PHONY += \
 # Vars.
 #
 
+# When 'false', lint findings fail the 'lint-*' targets. Set it in your own
+# Makefile to make linting strict. 'lint-cf' has its own, stricter, switch.
+LINT_ALLOW_FAILURE ?= true
+
+# Run when a linter reports findings.
+LINT_FAILED = [ "$(LINT_ALLOW_FAILURE)" = "true" ]
+
 # The path to the Actionlint config file, in relation to this Makefile.
 ACTIONLINT_CONFIG_FILE ?= actionlint.yaml
 
@@ -504,7 +517,8 @@ lint-sh:
 ifeq ($(SH_FILES),)
 	@echo "No *.sh files to lint."
 else
-	@$(foreach file,$(SH_FILES), - shellcheck "$(file)";)
+	@failed=0; $(foreach file,$(SH_FILES), shellcheck "$(file)" || failed=1;) \
+	[ $$failed -eq 0 ] || $(LINT_FAILED)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -514,9 +528,10 @@ lint-powershell:
 ifeq ($(POWERSHELL_FILES),)
 	@echo "No *.ps1 files to lint."
 else
-	@$(foreach file,$(POWERSHELL_FILES), \
-		pwsh -Command "Invoke-ScriptAnalyzer -Path '$(file)' -Severity Warning,Error" || true; \
-	)
+	@failed=0; $(foreach file,$(POWERSHELL_FILES), \
+		pwsh -Command "Invoke-ScriptAnalyzer -Path '$(file)' -Severity Warning,Error -EnableExit" || failed=1; \
+	) \
+	[ $$failed -eq 0 ] || $(LINT_FAILED)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -526,7 +541,7 @@ lint-go:
 ifeq ($(GO_FILES),)
 	@echo "No *.go files to lint."
 else
-	@golangci-lint run -v --allow-parallel-runners ./... --timeout 5m || true
+	@golangci-lint run -v --allow-parallel-runners ./... --timeout 5m || $(LINT_FAILED)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -546,22 +561,37 @@ lint-py:
 ifeq ($(PYTHON_FILES),)
 	@echo "No Python files to lint."
 else
-	@ruff check $(PYTHON_FILES) || true
+	@ruff check $(PYTHON_FILES) || $(LINT_FAILED)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
-lint-cf: ## Lints Cloudformation templates.
+# When 'true', cfn-lint errors do NOT fail 'lint-cf' (the previous behaviour).
+LINT_CF_ALLOW_FAILURE ?= false
+
+# cfn-lint only exits non-zero for errors (not warnings or informational
+# findings), so warnings stay visible but non-fatal.
+lint-cf: ## Lints Cloudformation templates (cfn-lint errors fail; set LINT_CF_ALLOW_FAILURE=true to opt out).
 lint-cf:
 	@test -z "$(CI)" || echo "##[group]Linting Cloudformation templates."
 ifeq ($(CLOUDFORMATION_TEMPLATE_FILES),)
 	@echo "No Cloudformation templates found to lint."
-else
-	@$(foreach file,$(CLOUDFORMATION_TEMPLATE_FILES), \
-		cfn-lint -r $(AWS_REGION) -t $(file) || true; \
-		aws cloudformation validate-template --region $(AWS_REGION) --template-body file://$(file) || true; \
-	)
-endif
 	@test -z "$(CI)" || echo "##[endgroup]"
+else
+	@failed=0; \
+	$(foreach file,$(CLOUDFORMATION_TEMPLATE_FILES), \
+		cfn-lint -r $(AWS_REGION) --non-zero-exit-code error -t $(file) || failed=1; \
+		aws cloudformation validate-template --region $(AWS_REGION) --template-body file://$(file) || true; \
+	) \
+	test -z "$(CI)" || echo "##[endgroup]"; \
+	if [ "$$failed" -ne 0 ]; then \
+		if [ "$(LINT_CF_ALLOW_FAILURE)" = "true" ]; then \
+			echo "cfn-lint reported errors, ignored because LINT_CF_ALLOW_FAILURE=true." >&2; \
+		else \
+			echo "cfn-lint reported errors (set LINT_CF_ALLOW_FAILURE=true to ignore)." >&2; \
+			exit 1; \
+		fi; \
+	fi
+endif
 
 lint-sam: ## Lints AWS SAM templates.
 lint-sam:
@@ -569,9 +599,10 @@ lint-sam:
 ifeq ($(SAM_TEMPLATE_FILES),)
 	@echo "No AWS SAM templates found to lint."
 else
-	@$(foreach file,$(SAM_TEMPLATE_FILES), \
-		- sam validate --region $(AWS_REGION) -t "$(file)"; \
-	)
+	@failed=0; $(foreach file,$(SAM_TEMPLATE_FILES), \
+		sam validate --region $(AWS_REGION) -t "$(file)" || failed=1; \
+	) \
+	[ $$failed -eq 0 ] || $(LINT_FAILED)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -581,9 +612,10 @@ lint-docker:
 ifeq ($(DOCKERFILES),)
 	@echo "No Dockerfiles to lint."
 else
-	@$(foreach file,$(DOCKERFILES), \
-		hadolint "$(file)" || true; \
-	)
+	@failed=0; $(foreach file,$(DOCKERFILES), \
+		hadolint "$(file)" || failed=1; \
+	) \
+	[ $$failed -eq 0 ] || $(LINT_FAILED)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -593,9 +625,10 @@ lint-workflows:
 ifeq ($(WORKFLOW_FILES),)
 	@echo "No GitHub Action workflows to lint."
 else
-	@$(foreach file,$(WORKFLOW_FILES), \
-		actionlint -config-file "$(ACTIONLINT_CONFIG_FILE)" "$(file)" || true; \
-	)
+	@failed=0; $(foreach file,$(WORKFLOW_FILES), \
+		actionlint -config-file "$(ACTIONLINT_CONFIG_FILE)" "$(file)" || failed=1; \
+	) \
+	[ $$failed -eq 0 ] || $(LINT_FAILED)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -605,7 +638,7 @@ lint-rust:
 ifeq ($(RUST_FILES),)
 	@echo "No Rust files to lint."
 else
-	@cargo clippy --all-targets --all-features -- -D warnings || true
+	@cargo clippy --all-targets --all-features -- -D warnings || $(LINT_FAILED)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -615,7 +648,7 @@ lint-ts:
 ifeq ($(TS_FILES),)
 	@echo "No TypeScript files to lint."
 else
-	@eslint $(TS_FILES) || true
+	@eslint $(TS_FILES) || $(LINT_FAILED)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -625,7 +658,7 @@ lint-ansible:
 ifeq ($(ANSIBLE_CFG),)
 	@echo "No Ansible configuration found to lint."
 else
-	@ansible-lint || true
+	@ansible-lint || $(LINT_FAILED)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -635,8 +668,8 @@ lint-tf:
 ifeq ($(TF_FILES),)
 	@echo "No Terraform files to lint."
 else
-	@terraform fmt -check -recursive || true
-	@tflint --recursive || true
+	@terraform fmt -check -recursive || $(LINT_FAILED)
+	@tflint --recursive || $(LINT_FAILED)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -646,7 +679,7 @@ lint-csharp:
 ifeq ($(CS_FILES),)
 	@echo "No C# files to lint."
 else
-	@dotnet format --verify-no-changes || true
+	@dotnet format --verify-no-changes || $(LINT_FAILED)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -731,10 +764,10 @@ else
 		-v \
 		--tb=short \
 		--cov=src \
-		--cov-config=$(shell while [ ! -e .git ] && [ "$$PWD" != / ]; do cd ..; done; pwd)/.coveragerc \
+		--cov-config=$(GIT_ROOT)/.coveragerc \
 		--cov-report=xml:$@ \
 		--cov-report=term \
-		.
+		. || [ $$? -eq 5 ] # exit code 5 = no tests collected, which isn't a failure.
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -753,7 +786,7 @@ ifeq ($(RUST_FILES),)
 else
 	@cargo --version
 	@$(foreach svc,$(CMD_SERVICES_RUST), \
-		cargo test --manifest-path cmd/$(svc)/Cargo.toml;)
+		cargo test --manifest-path cmd/$(svc)/Cargo.toml || exit 1;)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -772,7 +805,7 @@ else
 	@node --version
 	@$(foreach svc,$(CMD_SERVICES_TS), \
 		echo "Testing $(svc)..." && \
-		cd cmd/$(svc) && npm ci --silent && npx jest && cd -;)
+		(cd cmd/$(svc) && npm ci --silent && npx jest) || exit 1;)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -792,7 +825,7 @@ ifeq ($(CS_FILES),)
 else
 	@dotnet --version
 	@$(foreach svc,$(CMD_SERVICES_CSHARP), \
-		dotnet test cmd/$(svc)/;)
+		dotnet test cmd/$(svc)/ || exit 1;)
 endif
 	@test -z "$(CI)" || echo "##[endgroup]"
 
@@ -972,7 +1005,7 @@ print-cpp-version:
 define build_binary_cpp
 	$(eval $(call set_cpp_compiler))
 	@test -z "$$CI" || echo "##[group]Building binary $(1)-$(2)-$(3)."
-	$(CPP_COMPILER) cmd/$*/*.cpp -Wall -Wextra -o dist/$(1)/$(1)-$(2)-$(3)$(call add_windows_suffix,$(2))
+	$(CPP_COMPILER) cmd/$*/*.cpp -Wall -Wextra $(if $(filter windows,$(2)),,-pthread) -o dist/$(1)/$(1)-$(2)-$(3)$(call add_windows_suffix,$(2))
 	@test -z "$$CI" || echo "##[endgroup]"
 endef
 
@@ -980,9 +1013,12 @@ binary-cpp-%: ## Create a C++ binary for the given service, using $(BUILDING_OS)
 binary-cpp-%: cmd/%/main.cpp dist/% print-cpp-version
 	$(call build_binary_cpp,$*,$(BUILDING_OS),$(BUILDING_ARCH))
 
-build-cpp-%: # Builds & executes the given C++ service using the host $(OS) & $(ARCH).
-build-cpp-%: binary-cpp-%
-	@dist/$*/$*-$(OS)-$(ARCH)$(call add_windows_suffix, $(OS))
+build-cpp-%: # Builds & executes the given C++ service natively for local dev (no cross-compilation).
+build-cpp-%: cmd/%/main.cpp dist/%
+	@test -z "$$CI" || echo "##[group]Building native binary for $*."
+	$(CXX) cmd/$*/*.cpp -Wall -Wextra $(if $(filter windows,$(OS)),,-pthread) -o dist/$*/$*-$(OS)-$(ARCH)$(call add_windows_suffix, $(OS))
+	@test -z "$$CI" || echo "##[endgroup]"
+	dist/$*/$*-$(OS)-$(ARCH)$(call add_windows_suffix, $(OS))
 
 binaries-cpp-%: ## Creates a C++ binary for all supported OS and ARCH for the given service.
 binaries-cpp-%:
